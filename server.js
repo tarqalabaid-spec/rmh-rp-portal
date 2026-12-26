@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS sector_activity (
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(sector_id) REFERENCES sectors(id), FOREIGN KEY(actor_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS sector_reports (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, sector_id TEXT NOT NULL, title TEXT NOT NULL,
+ details TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),
+ actor_id INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(sector_id) REFERENCES sectors(id), FOREIGN KEY(actor_id) REFERENCES users(id)
+);
 CREATE TABLE IF NOT EXISTS vault_ledger (
  id INTEGER PRIMARY KEY AUTOINCREMENT, sector_id TEXT NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN ('deposit','withdrawal')), amount INTEGER NOT NULL CHECK(amount > 0),
@@ -285,6 +291,7 @@ app.get("/api/csrf", (req, res) => {
   if (!req.session.csrfToken) req.session.csrfToken = crypto.randomBytes(32).toString("hex");
   res.json({ csrfToken: req.session.csrfToken });
 });
+app.get("/api/health", (req, res) => res.set("Cache-Control","no-store").json({ ok:true }));
 app.get("/api/me", (req, res) => res.json({ user: getUser(req) }));
 
 function loginRateLimit(username) {
@@ -506,8 +513,33 @@ app.get("/api/sectors/:sectorId/details", requireAuth, requireSector, (req, res)
     sector, ranks, members,
     promotions: db.prepare("SELECT * FROM promotions WHERE sector_id=? ORDER BY id DESC LIMIT 100").all(sectorId),
     violations: db.prepare("SELECT * FROM violations WHERE sector_id=? ORDER BY id DESC LIMIT 100").all(sectorId),
+    reports: db.prepare("SELECT * FROM sector_reports WHERE sector_id=? ORDER BY id DESC LIMIT 100").all(sectorId),
     activity: db.prepare("SELECT * FROM sector_activity WHERE sector_id=? ORDER BY id DESC LIMIT 100").all(sectorId)
   });
+});
+app.post("/api/sectors/:sectorId/reports", requireAuth, requireSector, (req, res) => {
+  const title = String(req.body?.title || "").trim();
+  const details = String(req.body?.details || "").trim();
+  if (!title || title.length > 120 || !details || details.length > 3000) {
+    return res.status(400).json({ error:"أدخل عنوان التقرير وتفاصيله بشكل صحيح" });
+  }
+  const actor = getUser(req);
+  const result = db.prepare("INSERT INTO sector_reports(sector_id,title,details,actor_id) VALUES(?,?,?,?)")
+    .run(req.params.sectorId,title,details,actor.id);
+  db.prepare("INSERT INTO sector_activity(sector_id,actor_id,action,details) VALUES(?,?,?,?)")
+    .run(req.params.sectorId,actor.id,"report_created",JSON.stringify({ report_id:result.lastInsertRowid }));
+  audit(actor.id,"sector_report_created",req.params.sectorId,{ report_id:result.lastInsertRowid });
+  res.status(201).json({ ok:true,id:result.lastInsertRowid });
+});
+app.post("/api/sectors/:sectorId/reports/:id/status", requireAuth, requireSector, (req, res) => {
+  const status = req.body?.status;
+  if (!["open","closed"].includes(status)) return res.status(400).json({ error:"حالة التقرير غير صالحة" });
+  const result = db.prepare("UPDATE sector_reports SET status=? WHERE id=? AND sector_id=?")
+    .run(status,Number(req.params.id),req.params.sectorId);
+  if (!result.changes) return res.status(404).json({ error:"التقرير غير موجود" });
+  const actor = getUser(req);
+  audit(actor.id,"sector_report_status_changed",req.params.sectorId,{ report_id:Number(req.params.id),status });
+  res.json({ ok:true });
 });
 
 app.post("/api/sectors/:sectorId/ranks", requireAuth, requireSector, (req, res) => {
@@ -705,6 +737,19 @@ app.get("/api/intelligence/search", requireAuth, requireIntel, (req, res) => {
 
 app.get("/api/owner/users", requireAuth, requireOwner, (req, res) => {
   res.json(db.prepare("SELECT id,username,display_name,role,sector_id,active,created_at FROM users ORDER BY id DESC").all());
+});
+app.get("/api/owner/dashboard", requireAuth, requireOwner, (req, res) => {
+  const counts = db.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM users WHERE active=1) AS active_users,
+      (SELECT COUNT(*) FROM sectors) AS sectors,
+      (SELECT COUNT(*) FROM applications) AS applications,
+      (SELECT COUNT(*) FROM applications WHERE status='pending') AS pending_applications,
+      (SELECT COUNT(*) FROM sector_reports WHERE status='open') AS open_reports,
+      (SELECT COUNT(*) FROM vault_ledger WHERE kind='withdrawal' AND status='pending') AS pending_withdrawals,
+      (SELECT COUNT(*) FROM discord_outbox WHERE sent_at IS NULL) AS pending_discord
+  `).get();
+  res.set("Cache-Control","no-store").json(counts);
 });
 app.post("/api/owner/users", requireAuth, requireOwner, (req, res) => {
   const username = String(req.body?.username || "").trim().slice(0,80);

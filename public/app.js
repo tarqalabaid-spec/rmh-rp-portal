@@ -16,7 +16,10 @@ function escapeHtml(value) {
 }
 async function api(url, options = {}) {
   if (!csrfToken) {
-    csrfToken = (await fetch("/api/csrf").then(response => response.json())).csrfToken;
+    const csrfResponse = await fetch("/api/csrf");
+    const csrfData = await csrfResponse.json().catch(() => ({}));
+    if (!csrfResponse.ok || !csrfData.csrfToken) throw new Error(csrfData.error || "تعذر تهيئة جلسة الحماية");
+    csrfToken = csrfData.csrfToken;
   }
   const headers = { "Content-Type":"application/json", "X-CSRF-Token":csrfToken, ...(options.headers || {}) };
   const response = await fetch(url,{ ...options, headers });
@@ -25,12 +28,24 @@ async function api(url, options = {}) {
   return data;
 }
 async function initialize() {
-  csrfToken = (await api("/api/csrf")).csrfToken;
   renderSectors();
   renderQuestions();
-  await openSectorPage();
-  me = (await fetch("/api/me").then(response => response.json())).user;
-  if (me) await loadWorkspace();
+  try {
+    await api("/api/csrf");
+    await openSectorPage();
+    const meResponse = await fetch("/api/me");
+    if (!meResponse.ok) throw new Error("تعذر التحقق من جلسة الإدارة");
+    me = (await meResponse.json()).user;
+    if (me) await loadWorkspace();
+  } catch (error) {
+    const message = document.createElement("p");
+    message.className = "msg";
+    message.textContent = "القطاعات ظاهرة، لكن خدمات الإدارة والتقديم غير متاحة حالياً. يلزم ضبط الخادم وقاعدة البيانات.";
+    message.dataset.backendWarning = "true";
+    const main = document.querySelector("main");
+    if (main && !main.querySelector("[data-backend-warning]")) main.prepend(message);
+    console.error("RMH RP backend initialization failed:", error);
+  }
 }
 function sectorName(sectorId) {
   return sectors.find(sector => sector[0] === sectorId)?.[1] || sectorId;
@@ -101,6 +116,8 @@ async function openSectorPage() {
       <h3>الأعضاء</h3>${sector.members.map(member => `<div class="item">${escapeHtml(member.member_name)} · ${escapeHtml(member.rank_name || "بدون رتبة")}</div>`).join("") || "<p>لا توجد أسماء أعضاء منشورة.</p>"}`;
   } catch(error) {
     page.innerHTML = `<p class="msg">${escapeHtml(error.message)}</p>${match[1] === "intelligence" ? `<button class="outline" data-action="login">دخول المصرح لهم</button>` : ""}`;
+  } finally {
+    if (location.hash === `#sector/${match[1]}`) page.scrollIntoView({ behavior:"smooth", block:"start" });
   }
 }
 
@@ -131,11 +148,23 @@ function renderOwner(body) {
       <label>الدور<select name="role"><option value="sector_leader">قائد قطاع</option><option value="sector_deputy">نائب قطاع</option><option value="member">عضو</option><option value="owner">أونر</option></select></label>
       <label>القطاع<select name="sector_id">${sectors.map(([id,name]) => `<option value="${id}">${escapeHtml(name)}</option>`).join("")}</select></label>
       <button class="btn">إنشاء الحساب</button><p id="createMsg" class="msg"></p>
-    </form><div class="row"><button id="showUsers" class="outline">الحسابات</button><button id="showSectors" class="outline">إدارة قيادة القطاعات</button><button id="showAudit" class="outline">سجل التدقيق</button><button id="createBackup" class="outline">تنزيل نسخة احتياطية</button><button id="retryDiscord" class="outline">إعادة إرسال إشعارات Discord</button></div><div id="ownerData"></div>`;
+    </form><div class="row"><button id="showDashboard" class="outline">ملخص الإدارة</button><button id="showUsers" class="outline">الحسابات</button><button id="showSectors" class="outline">إدارة قيادة القطاعات</button><button id="showAudit" class="outline">سجل التدقيق</button><button id="createBackup" class="outline">تنزيل نسخة احتياطية</button><button id="retryDiscord" class="outline">إعادة إرسال إشعارات Discord</button></div><div id="ownerData"></div>`;
   $("#createUser").onsubmit = async event => {
     event.preventDefault();
     try { await api("/api/owner/users",{ method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(event.target))) }); $("#createMsg").textContent="تم إنشاء الحساب"; event.target.reset(); }
     catch(error) { $("#createMsg").textContent=error.message; }
+  };
+  $("#showDashboard").onclick = async () => {
+    try {
+      const totals = await api("/api/owner/dashboard");
+      const cards = [
+        ["المستخدمون النشطون",totals.active_users],["القطاعات",totals.sectors],
+        ["إجمالي التقديمات",totals.applications],["التقديمات المعلقة",totals.pending_applications],
+        ["التقارير المفتوحة",totals.open_reports],["طلبات السحب المعلقة",totals.pending_withdrawals],
+        ["إشعارات Discord المعلقة",totals.pending_discord]
+      ];
+      $("#ownerData").innerHTML = `<div class="stats-grid">${cards.map(([label,value]) => `<div class="item stat-card"><span class="small">${escapeHtml(label)}</span><strong>${Number(value)}</strong></div>`).join("")}</div>`;
+    } catch(error) { alert(error.message); }
   };
   $("#showAudit").onclick = async () => {
     const logs = await api("/api/owner/audit");
@@ -190,7 +219,7 @@ window.setUserStatus = async (id,active) => {
 function renderSectorManager(body,sectorId) {
   body.innerHTML += `
     <h3>إدارة ${escapeHtml(sectorName(sectorId))}</h3>
-    <div class="row"><button id="loadApps" class="outline">التقديمات</button><button id="loadVault" class="outline">الخزنة</button><button id="loadDetails" class="outline">الأعضاء والرتب والسجلات</button>${sectorId === "intelligence" ? `<button id="intelUnlock" class="outline">منطقة الاستخبارات</button>` : ""}</div><div id="sectorData"></div>`;
+    <div class="row"><button id="loadApps" class="outline">التقديمات</button><button id="loadVault" class="outline">الخزنة</button><button id="loadDetails" class="outline">الأعضاء والرتب والتقارير</button>${sectorId === "intelligence" ? `<button id="intelUnlock" class="outline">منطقة الاستخبارات</button>` : ""}</div><div id="sectorData"></div>`;
   $("#loadApps").onclick = async () => {
     const applications = await api(`/api/sectors/${sectorId}/applications`);
     $("#sectorData").innerHTML = applications.map(application => `<div class="item"><b>#${application.id} · ${escapeHtml(application.applicant_name)} · ${Number(application.applicant_age)} سنة</b><p>${escapeHtml(application.status)}${application.reviewer_name ? ` · راجعه ${escapeHtml(application.reviewer_name)}` : ""}</p><p>Discord: ${escapeHtml(application.discord_name || "غير مذكور")}</p>${application.answers.map((answer,index) => `<p>${index+1}. ${escapeHtml(answer)}</p>`).join("")}${application.status === "pending" ? `<textarea id="note${application.id}" maxlength="1000" placeholder="ملاحظة القرار"></textarea><div class="row"><button class="btn" data-action="application-decision" data-id="${application.id}" data-decision="accepted">قبول</button><button class="outline" data-action="application-decision" data-id="${application.id}" data-decision="rejected">رفض</button></div>` : `<p>${escapeHtml(application.review_note || "")}</p>`}</div>`).join("") || "لا توجد طلبات";
@@ -201,6 +230,8 @@ function renderSectorManager(body,sectorId) {
     $("#sectorData").innerHTML = `<p>القائد: ${escapeHtml(details.sector.leader_name || "غير معيّن")} · النائب: ${escapeHtml(details.sector.deputy_name || "غير معيّن")}</p>
       <form id="createRank"><label>اسم الرتبة<input name="name" required maxlength="80"></label><label>المستوى<input name="level" type="number" min="1" max="100" value="1" required></label><button class="outline">إضافة رتبة</button></form>
       <form id="createMember"><label>اسم العضو<input name="member_name" required maxlength="80"></label><label>الرتبة<select name="rank_id"><option value="">بدون رتبة</option>${details.ranks.map(rank => `<option value="${rank.id}">${escapeHtml(rank.name)}</option>`).join("")}</select></label><button class="outline">إضافة عضو</button></form>
+      <h3>التقارير</h3><form id="createReport"><label>عنوان التقرير<input name="title" required maxlength="120"></label><label>التفاصيل<textarea name="details" required maxlength="3000"></textarea></label><button class="outline">إرسال التقرير</button></form>
+      ${details.reports.map(report => `<div class="item"><b>#${report.id} · ${escapeHtml(report.title)}</b><p>${escapeHtml(report.details)}</p><p>${escapeHtml(report.status)} · ${escapeHtml(report.created_at)}</p><button class="outline" data-action="report-status" data-sector="${escapeHtml(sectorId)}" data-id="${report.id}" data-status="${report.status === "open" ? "closed" : "open"}">${report.status === "open" ? "إغلاق التقرير" : "إعادة فتح التقرير"}</button></div>`).join("") || "<p>لا توجد تقارير.</p>"}
       <h3>الرتب</h3>${details.ranks.map(rank => `<form class="item rankEdit" data-rank="${rank.id}"><input name="name" value="${escapeHtml(rank.name)}" maxlength="80" required><input name="level" type="number" min="1" max="100" value="${rank.level}" required><button class="outline">حفظ</button><button type="button" class="outline" data-action="rank-delete" data-sector="${escapeHtml(sectorId)}" data-id="${rank.id}">حذف</button></form>`).join("")}
       <h3>الأعضاء</h3>${details.members.filter(member => member.active).map(member => `<div class="item">${escapeHtml(member.member_name)} · ${escapeHtml(member.rank_name || "بدون رتبة")}
         <select id="promotion${member.id}"><option value="">ترقية إلى…</option>${details.ranks.map(rank => `<option value="${rank.id}">${escapeHtml(rank.name)}</option>`).join("")}</select>
@@ -220,6 +251,11 @@ function renderSectorManager(body,sectorId) {
       const member = Object.fromEntries(new FormData(event.target));
       if (!member.rank_id) delete member.rank_id;
       try { await api(`/api/sectors/${sectorId}/members`,{ method:"POST",body:JSON.stringify(member) }); $("#loadDetails").click(); }
+      catch(error) { alert(error.message); }
+    };
+    $("#createReport").onsubmit = async event => {
+      event.preventDefault();
+      try { await api(`/api/sectors/${sectorId}/reports`,{ method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(event.target))) }); $("#loadDetails").click(); }
       catch(error) { alert(error.message); }
     };
     document.querySelectorAll(".rankEdit").forEach(form => form.onsubmit = async event => {
@@ -249,6 +285,10 @@ window.recordViolation = async (sectorId,memberId) => {
   const reason = prompt("سبب المخالفة");
   if (!reason) return;
   try { await api(`/api/sectors/${sectorId}/members/${memberId}/violation`,{ method:"POST",body:JSON.stringify({ reason }) }); $("#loadDetails").click(); }
+  catch(error) { alert(error.message); }
+};
+window.updateReportStatus = async (sectorId,reportId,status) => {
+  try { await api(`/api/sectors/${sectorId}/reports/${reportId}/status`,{ method:"POST",body:JSON.stringify({ status }) }); $("#loadDetails").click(); }
   catch(error) { alert(error.message); }
 };
 async function loadVault(sectorId) {
@@ -303,6 +343,7 @@ document.addEventListener("click",event => {
   else if (action === "member-promote") window.promoteMember(sector,Number(id));
   else if (action === "member-violation") window.recordViolation(sector,Number(id));
   else if (action === "member-remove") window.removeMember(sector,Number(id));
+  else if (action === "report-status") window.updateReportStatus(sector,Number(id),control.dataset.status);
   else if (action === "withdrawal-approve") window.approveWithdrawal(sector,Number(id));
   else if (action === "withdrawal-reject") window.rejectWithdrawal(sector,Number(id));
 });

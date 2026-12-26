@@ -63,7 +63,10 @@ test("authentication, CSRF, sector isolation, intelligence, applications and two
     const result=await call("/api/login",{ method:"POST",body:{ username,password } });
     assert.equal(result.response.status,200,JSON.stringify(result.data)); csrfToken=result.data.csrfToken; return result.data.user;
   }
-  let result=await call("/api/sectors/finance/vault"); assert.equal(result.response.status,401);
+  let result=await call("/api/health"); assert.deepEqual(result.data,{ok:true});
+  result=await call("/api/sectors"); assert.equal(result.response.status,200); assert.equal(result.data.length,10);
+  result=await call("/api/owner/dashboard"); assert.equal(result.response.status,401);
+  result=await call("/api/sectors/finance/vault"); assert.equal(result.response.status,401);
   result=await call("/api/sectors/intelligence/public"); assert.equal(result.response.status,401);
   const firstApplication={
     sector_id:"finance",applicant_name:"مقدم اختبار",applicant_age:24,
@@ -107,11 +110,34 @@ test("authentication, CSRF, sector isolation, intelligence, applications and two
   const withdrawalId=result.data.id;
 
   await login("test-leader","leader-password-123");
+  result=await call("/api/owner/dashboard"); assert.equal(result.response.status,403);
   result=await call("/api/sectors/finance/applications");
   assert.equal(result.response.status,200);
   assert.equal(result.data.find(application=>application.id===applicationId).applicant_age,24);
   assert.equal(result.data.find(application=>application.id===applicationId).reviewer_name,"الأونر الأعلى");
   assert.equal(result.data.find(application=>application.id===rejectedApplicationId).status,"rejected");
+  result=await call("/api/sectors/finance/ranks",{method:"POST",body:{name:"رتبة اختبار",level:2}});
+  assert.equal(result.response.status,201);
+  const rankId=result.data.id;
+  result=await call("/api/sectors/finance/members",{method:"POST",body:{member_name:"عضو اختبار",rank_id:rankId}});
+  assert.equal(result.response.status,201);
+  const memberId=result.data.id;
+  result=await call(`/api/sectors/finance/members/${memberId}/violation`,{method:"POST",body:{reason:"مخالفة اختبار"}});
+  assert.equal(result.response.status,201);
+  result=await call("/api/sectors/finance/reports",{method:"POST",body:{title:"تقرير اختبار",details:"تفاصيل التقرير"}});
+  assert.equal(result.response.status,201);
+  const reportId=result.data.id;
+  result=await call("/api/sectors/finance/details");
+  assert.equal(result.response.status,200);
+  assert.equal(result.data.reports.find(report=>report.id===reportId).status,"open");
+  assert.equal(result.data.violations.some(violation=>violation.member_id===memberId),true);
+  result=await call(`/api/sectors/finance/reports/${reportId}/status`,{method:"POST",body:{status:"closed"}});
+  assert.equal(result.response.status,200);
+  result=await call("/api/sectors/finance/details");
+  assert.equal(result.data.reports.find(report=>report.id===reportId).status,"closed");
+  result=await call("/api/sectors/finance/public");
+  assert.equal(result.data.ranks.some(rank=>rank.name==="رتبة اختبار"),true);
+  assert.equal(result.data.members.some(member=>member.member_name==="عضو اختبار"),true);
   result=await call(`/api/sectors/finance/vault/withdrawals/${withdrawalId}/approve`,{ method:"POST",body:{} }); assert.equal(result.response.status,200); assert.equal(result.data.status,"pending");
   result=await call(`/api/sectors/finance/vault/withdrawals/${withdrawalId}/approve`,{ method:"POST",body:{} }); assert.equal(result.response.status,409);
   result=await call("/api/sectors/intelligence/details"); assert.equal(result.response.status,403);
@@ -135,6 +161,12 @@ test("authentication, CSRF, sector isolation, intelligence, applications and two
 
   await login("test-owner",ownerPassword);
   result=await call("/api/owner/audit"); assert.equal(result.response.status,200);
+  result=await call("/api/owner/dashboard"); assert.equal(result.response.status,200);
+  assert.equal(result.data.active_users,5);
+  assert.equal(result.data.sectors,10);
+  assert.equal(result.data.applications,2);
+  assert.equal(result.data.pending_applications,0);
+  assert.equal(result.data.open_reports,0);
   assert.equal(JSON.stringify(result.data).includes(ownerPassword),false);
 
   for(let attempt=0;attempt<5;attempt++) {

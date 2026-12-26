@@ -33,6 +33,7 @@ async function ensureSchema() {
       `CREATE TABLE IF NOT EXISTS sector_members (id BIGSERIAL PRIMARY KEY,sector_id TEXT NOT NULL REFERENCES sectors(id),user_id BIGINT REFERENCES users(id),member_name TEXT NOT NULL,rank_id BIGINT REFERENCES ranks(id),active BOOLEAN NOT NULL DEFAULT TRUE,joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
       `CREATE TABLE IF NOT EXISTS promotions (id BIGSERIAL PRIMARY KEY,sector_id TEXT NOT NULL REFERENCES sectors(id),member_id BIGINT NOT NULL REFERENCES sector_members(id),rank_id BIGINT NOT NULL REFERENCES ranks(id),actor_id BIGINT REFERENCES users(id),note TEXT NOT NULL DEFAULT '',created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
       `CREATE TABLE IF NOT EXISTS violations (id BIGSERIAL PRIMARY KEY,sector_id TEXT NOT NULL REFERENCES sectors(id),member_id BIGINT NOT NULL REFERENCES sector_members(id),reason TEXT NOT NULL,actor_id BIGINT REFERENCES users(id),created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
+      `CREATE TABLE IF NOT EXISTS sector_reports (id BIGSERIAL PRIMARY KEY,sector_id TEXT NOT NULL REFERENCES sectors(id),title TEXT NOT NULL,details TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),actor_id BIGINT REFERENCES users(id),created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
       `CREATE TABLE IF NOT EXISTS sector_activity (id BIGSERIAL PRIMARY KEY,sector_id TEXT NOT NULL REFERENCES sectors(id),actor_id BIGINT REFERENCES users(id),action TEXT NOT NULL,details JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
       `CREATE TABLE IF NOT EXISTS vault_ledger (id BIGSERIAL PRIMARY KEY,sector_id TEXT NOT NULL REFERENCES sectors(id),kind TEXT NOT NULL CHECK(kind IN ('deposit','withdrawal')),amount BIGINT NOT NULL CHECK(amount > 0),reason TEXT NOT NULL,created_by BIGINT NOT NULL REFERENCES users(id),status TEXT NOT NULL DEFAULT 'posted' CHECK(status IN ('posted','pending','rejected')),posted_by BIGINT REFERENCES users(id),created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`,
       `CREATE TABLE IF NOT EXISTS withdrawal_approvals (id BIGSERIAL PRIMARY KEY,transaction_id BIGINT NOT NULL REFERENCES vault_ledger(id),approver_id BIGINT NOT NULL REFERENCES users(id),decision TEXT NOT NULL CHECK(decision IN ('approve','reject')),created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(transaction_id,approver_id))`,
@@ -427,14 +428,37 @@ async function handler(req,res) {
       if (!await authorizeSector(user,sectorId)) return sendJson(res,403,{error:"لا تملك صلاحية هذا القطاع"});
       const sector=await query("SELECT s.id,s.name,s.description,s.leader_id,s.deputy_id,lu.display_name AS leader_name,du.display_name AS deputy_name FROM sectors s LEFT JOIN users lu ON lu.id=s.leader_id LEFT JOIN users du ON du.id=s.deputy_id WHERE s.id=$1",[sectorId]);
       if (!sector.length) return sendJson(res,404,{error:"القطاع غير موجود"});
-      const [ranks,members,promotions,violations,activity]=await Promise.all([
+      const [ranks,members,promotions,violations,reports,activity]=await Promise.all([
         query("SELECT * FROM ranks WHERE sector_id=$1 AND active=TRUE ORDER BY level DESC,name",[sectorId]),
         query("SELECT sm.*,r.name AS rank_name,u.username FROM sector_members sm LEFT JOIN ranks r ON r.id=sm.rank_id LEFT JOIN users u ON u.id=sm.user_id WHERE sm.sector_id=$1 ORDER BY sm.joined_at DESC",[sectorId]),
         query("SELECT * FROM promotions WHERE sector_id=$1 ORDER BY id DESC LIMIT 100",[sectorId]),
         query("SELECT * FROM violations WHERE sector_id=$1 ORDER BY id DESC LIMIT 100",[sectorId]),
+        query("SELECT * FROM sector_reports WHERE sector_id=$1 ORDER BY id DESC LIMIT 100",[sectorId]),
         query("SELECT * FROM sector_activity WHERE sector_id=$1 ORDER BY id DESC LIMIT 100",[sectorId])
       ]);
-      return sendJson(res,200,{sector:sector[0],ranks,members:members.map(row=>({...row,id:Number(row.id),user_id:row.user_id===null?null:Number(row.user_id),rank_id:row.rank_id===null?null:Number(row.rank_id)})),promotions,violations,activity});
+      return sendJson(res,200,{sector:sector[0],ranks,members:members.map(row=>({...row,id:Number(row.id),user_id:row.user_id===null?null:Number(row.user_id),rank_id:row.rank_id===null?null:Number(row.rank_id)})),promotions,violations,reports,activity});
+    }
+    if (path.length === 3 && path[0] === "sectors" && path[2] === "reports" && method === "POST") {
+      const sectorId=path[1];
+      if (!user) return sendJson(res,401,{error:"سجّل الدخول أولاً"});
+      if (!await authorizeSector(user,sectorId)) return sendJson(res,403,{error:"لا تملك صلاحية هذا القطاع"});
+      const title=String(body.title || "").trim(),details=String(body.details || "").trim();
+      if (!title || title.length>120 || !details || details.length>3000) return sendJson(res,400,{error:"أدخل عنوان التقرير وتفاصيله بشكل صحيح"});
+      const rows=await query("INSERT INTO sector_reports(sector_id,title,details,actor_id) VALUES($1,$2,$3,$4) RETURNING id",[sectorId,title,details,user.id]);
+      const id=Number(rows[0].id);
+      await query("INSERT INTO sector_activity(sector_id,actor_id,action,details) VALUES($1,$2,'report_created',$3::jsonb)",[sectorId,user.id,JSON.stringify({report_id:id})]);
+      await audit(user.id,"sector_report_created",sectorId,{report_id:id});
+      return sendJson(res,201,{ok:true,id});
+    }
+    if (path.length === 5 && path[0] === "sectors" && path[2] === "reports" && path[4] === "status" && method === "POST") {
+      const sectorId=path[1],id=Number(path[3]),status=body.status;
+      if (!user) return sendJson(res,401,{error:"سجّل الدخول أولاً"});
+      if (!await authorizeSector(user,sectorId)) return sendJson(res,403,{error:"لا تملك صلاحية هذا القطاع"});
+      if (!Number.isSafeInteger(id) || !["open","closed"].includes(status)) return sendJson(res,400,{error:"حالة التقرير غير صالحة"});
+      const rows=await query("UPDATE sector_reports SET status=$1 WHERE id=$2 AND sector_id=$3 RETURNING id",[status,id,sectorId]);
+      if (!rows.length) return sendJson(res,404,{error:"التقرير غير موجود"});
+      await audit(user.id,"sector_report_status_changed",sectorId,{report_id:id,status});
+      return sendJson(res,200,{ok:true});
     }
     if (path.length === 3 && path[0] === "sectors" && path[2] === "ranks" && method === "POST") {
       const sectorId=path[1];
@@ -641,6 +665,21 @@ async function handler(req,res) {
       const users=await query("SELECT id,username,display_name,role,sector_id,active,created_at FROM users ORDER BY id DESC");
       return sendJson(res,200,users.map(item=>({...item,id:Number(item.id)})));
     }
+    if (path.length === 2 && path[0] === "owner" && path[1] === "dashboard" && method === "GET") {
+      if (!user) return sendJson(res,401,{error:"سجّل الدخول أولاً"});
+      if (user.role!=="owner") return sendJson(res,403,{error:"هذه العملية للأونر الأعلى فقط"});
+      const rows=await query(`
+        SELECT
+          (SELECT COUNT(*) FROM users WHERE active=TRUE) AS active_users,
+          (SELECT COUNT(*) FROM sectors) AS sectors,
+          (SELECT COUNT(*) FROM applications) AS applications,
+          (SELECT COUNT(*) FROM applications WHERE status='pending') AS pending_applications,
+          (SELECT COUNT(*) FROM sector_reports WHERE status='open') AS open_reports,
+          (SELECT COUNT(*) FROM vault_ledger WHERE kind='withdrawal' AND status='pending') AS pending_withdrawals,
+          (SELECT COUNT(*) FROM discord_outbox WHERE sent_at IS NULL) AS pending_discord
+      `);
+      return sendJson(res,200,Object.fromEntries(Object.entries(rows[0]).map(([key,value])=>[key,Number(value)])));
+    }
     if (path.length === 2 && path[0] === "owner" && path[1] === "users" && method === "POST") {
       if (!user) return sendJson(res,401,{error:"سجّل الدخول أولاً"});
       if (user.role!=="owner") return sendJson(res,403,{error:"هذه العملية للأونر الأعلى فقط"});
@@ -739,7 +778,7 @@ async function handler(req,res) {
     if (path.length === 2 && path[0] === "owner" && path[1] === "backup" && method === "POST") {
       if (!user) return sendJson(res,401,{error:"سجّل الدخول أولاً"});
       if (user.role!=="owner") return sendJson(res,403,{error:"هذه العملية للأونر الأعلى فقط"});
-      const tableNames=["users","sectors","applications","ranks","sector_members","promotions","violations","sector_activity","vault_ledger","withdrawal_approvals","audit_log","intelligence_sessions"];
+      const tableNames=["users","sectors","applications","ranks","sector_members","promotions","violations","sector_reports","sector_activity","vault_ledger","withdrawal_approvals","audit_log","intelligence_sessions"];
       const backup={format:"rmh-rp-postgres-backup-v1",created_at:new Date().toISOString(),tables:{}};
       const tableData=await Promise.all(tableNames.map(table=>query(`SELECT * FROM ${table}`)));
       tableNames.forEach((table,index)=>{backup.tables[table]=tableData[index];});
