@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#090a0e">
+  <title>RMH RP | البوابة الرسمية</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">♛ <span>RMH</span> RP</div>
+    <nav><a href="#home">الرئيسية</a><a href="#sectors">القطاعات</a><a href="#apply">التقديمات</a><button id="loginOpen" class="outline">دخول الإدارة</button></nav>
+  </header>
+  <main>
+    <section id="home" class="hero"><div class="eyebrow">OFFICIAL ROLEPLAY PORTAL</div><h1>بوابة <em>رمح</em> الرسمية</h1><p>منصة موحدة لإدارة القطاعات والتقديمات والقيادات والخزائن الافتراضية.</p><a class="btn" href="#sectors">استعراض القطاعات</a></section>
+    <section id="sectors"><div class="section-head"><div><div class="eyebrow">ORGANIZATION</div><h2>قطاعات RMH RP</h2></div><p>لكل قطاع صلاحيات وبيانات مستقلة.</p></div><div id="sectorGrid" class="grid"></div><div id="sectorPage" class="panel hidden"></div></section>
+    <section id="apply"><div class="section-head"><div><div class="eyebrow">JOIN US</div><h2>تقديم طلب انضمام</h2></div><p>يصل الطلب إلى لوحة القطاع المعنية.</p></div>
+      <form id="applyForm" class="panel"><label>القطاع<select id="applySector" required></select></label><label>اسمك داخل الرول بلاي<input id="appName" required maxlength="80" autocomplete="name"></label><label>العمر<input id="appAge" type="number" min="13" max="99" inputmode="numeric" required></label><label>اسمك في ديسكورد (اختياري)<input id="discordName" maxlength="80"></label><label class="honeypot" aria-hidden="true">اترك هذا الحقل فارغاً<input name="website" tabindex="-1" autocomplete="off"></label><div id="questions"></div><button class="btn">إرسال التقديم</button><p id="applyMsg" class="msg" aria-live="polite"></p></form>
+    </section>
+    <section id="workspace" class="hidden"><div class="section-head"><div><div class="eyebrow">CONTROL CENTER</div><h2>لوحة الإدارة</h2></div><div class="row"><button id="logoutAll" class="outline">إنهاء كل الجلسات</button><button id="logout" class="outline">تسجيل الخروج</button></div></div><div id="workspaceBody" class="panel"></div></section>
+  </main>
+  <footer>♛ RMH RP · OFFICIAL PORTAL</footer>
+  <div id="loginModal" class="modal hidden"><form id="loginForm" class="panel modal-box"><button type="button" id="loginClose" class="close" aria-label="إغلاق">×</button><h2>دخول الإدارة</h2><label>اسم المستخدم<input id="loginUser" required autocomplete="username"></label><label>كلمة المرور<input id="loginPass" type="password" required autocomplete="current-password"></label><button class="btn">دخول</button><p id="loginMsg" class="msg"></p></form></div>
+  <script src="./app.js"></script>
+</body>
+</html>
